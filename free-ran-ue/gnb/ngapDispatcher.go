@@ -224,7 +224,7 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 	}
 	g.NgapLog.Tracef("Get pdu session resource setup response transfer: %+v", ngapPduSessionResourceSetupResponseTransfer)
 
-	ngapPduSessionResourceSetupResponse, err := getPduSessionResourceSetupResponse(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), constant.PDU_SESSION_ID, ngapPduSessionResourceSetupResponseTransfer)
+	ngapPduSessionResourceSetupResponse, err := getPduSessionResourceSetupResponse(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), constant.PDU_SESSION_ID_0, ngapPduSessionResourceSetupResponseTransfer)
 	if err != nil {
 		g.NgapLog.Errorf("Error get pdu session resource setup response: %v", err)
 		return
@@ -267,7 +267,7 @@ func (d *ngapDispatcher) ueContextReleaseProcessor(g *Gnb, msg *message.UEContex
 		return
 	}
 
-	ngapUeContextReleaseCompleteMessage, err := getNgapUeContextReleaseCompleteMessage(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), []int64{constant.PDU_SESSION_ID}, g.plmnId, g.tai, g.gnbId)
+	ngapUeContextReleaseCompleteMessage, err := getNgapUeContextReleaseCompleteMessage(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), []int64{constant.PDU_SESSION_ID_0}, g.plmnId, g.tai, g.gnbId)
 	if err != nil {
 		g.NgapLog.Errorf("Error get ngap ue context release complete message: %v", err)
 		return

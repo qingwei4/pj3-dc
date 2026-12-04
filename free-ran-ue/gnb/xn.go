@@ -221,13 +221,13 @@ func xnPduSessionResourceModifyIndicationProcessor(g *Gnb, conn net.Conn, imsi s
 
 	itemIndex := -1
 	for i, item := range msg.PDUSessionResourceModifyListModInd.List {
-		if item.PDUSessionID != nil && item.PDUSessionID.Value == constant.PDU_SESSION_ID {
+		if item.PDUSessionID != nil && item.PDUSessionID.Value == constant.PDU_SESSION_ID_0 {
 			itemIndex = i
 			break
 		}
 	}
 	if itemIndex == -1 || msg.PDUSessionResourceModifyListModInd.List[itemIndex].PDUSessionResourceModifyIndicationTransfer == nil {
-		g.XnLog.Warnf("Error pdu session resource modify indication: pdu session %d not found", constant.PDU_SESSION_ID)
+		g.XnLog.Warnf("Error pdu session resource modify indication: pdu session %d not found", constant.PDU_SESSION_ID_0)
 		return
 	}
 
@@ -290,12 +290,12 @@ func xnPduSessionResourceModifyConfirmProcessor(g *Gnb, conn net.Conn, imsi stri
 
 	var pduSessionResourceModifyConfirmTransferRaw *aper.OctetString
 	for _, pduSessionResourceModifyItem := range msg.PDUSessionResourceModifyListModCfm.List {
-		if pduSessionResourceModifyItem.PDUSessionID != nil && pduSessionResourceModifyItem.PDUSessionID.Value == constant.PDU_SESSION_ID {
+		if pduSessionResourceModifyItem.PDUSessionID != nil && pduSessionResourceModifyItem.PDUSessionID.Value == constant.PDU_SESSION_ID_0 {
 			pduSessionResourceModifyConfirmTransferRaw = pduSessionResourceModifyItem.PDUSessionResourceModifyConfirmTransfer
 		}
 	}
 	if pduSessionResourceModifyConfirmTransferRaw == nil {
-		g.XnLog.Warnf("Error pdu session resource modify confirm: pdu session %d not found", constant.PDU_SESSION_ID)
+		g.XnLog.Warnf("Error pdu session resource modify confirm: pdu session %d not found", constant.PDU_SESSION_ID_0)
 		return
 	}
 
