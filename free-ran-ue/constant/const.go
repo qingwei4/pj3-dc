@@ -22,6 +22,7 @@ const (
 const (
 	PDU_SESSION_ID_0 = 4
 	PDU_SESSION_ID_1 = 5
+	PDU_SESSION_NUM  = 2 // number of PDU sessions each UE establishes
 )
 
 // between RAN and UE

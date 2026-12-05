@@ -502,20 +502,29 @@ func (g *Gnb) setupN1(ranUe *RanUe) error {
 		return fmt.Errorf("error process ue initialization: %v", err)
 	}
 
-	// pdu session establishment
-	ranUe.SetDlTeid(g.teidGenerator.AllocateTeid())
-	if err := g.processUePduSessionEstablishment(ranUe); err != nil {
-		return err
+	// pdu session establishment, one after another
+	for range constant.PDU_SESSION_NUM {
+		pduSessionId, err := g.processUePduSessionEstablishment(ranUe)
+		if err != nil {
+			return err
+		}
+
+		// TODO: only PDU session 0 is wired to the data plane for now
+		if pduSessionId != constant.PDU_SESSION_ID_0 {
+			continue
+		}
+
+		dlTeid := ranUe.GetDlTeid(pduSessionId)
+
+		g.dlTeidToUe.Store(hex.EncodeToString(dlTeid), ranUe)
+		g.GtpLog.Debugf("Stored RAN UE %s with DL TEID %s to dlTeidToUe", ranUe.GetMobileIdentityIMSI(), hex.EncodeToString(dlTeid))
+
+		g.imsiTodlTeidAndUeType.Store(ranUe.GetMobileIdentityIMSI(), dlTeidAndUeType{
+			dlTeid: dlTeid,
+			ueType: constant.UE_TYPE_RAN,
+		})
+		g.GtpLog.Debugf("Sent DL TEID %s to imsiTodlTeidAndUeType", hex.EncodeToString(dlTeid))
 	}
-
-	g.dlTeidToUe.Store(hex.EncodeToString(ranUe.GetDlTeid()), ranUe)
-	g.GtpLog.Debugf("Stored RAN UE %s with DL TEID %s to dlTeidToUe", ranUe.GetMobileIdentityIMSI(), hex.EncodeToString(ranUe.GetDlTeid()))
-
-	g.imsiTodlTeidAndUeType.Store(ranUe.GetMobileIdentityIMSI(), dlTeidAndUeType{
-		dlTeid: ranUe.GetDlTeid(),
-		ueType: constant.UE_TYPE_RAN,
-	})
-	g.GtpLog.Debugf("Sent DL TEID %s to imsiTodlTeidAndUeType", hex.EncodeToString(ranUe.GetDlTeid()))
 
 	g.RanLog.Infof("UE %s N1 setup complete", ranUe.GetMobileIdentityIMSI())
 	return nil
@@ -611,7 +620,9 @@ func (g *Gnb) handleRanConnection(ctx context.Context, ranUe *RanUe) {
 		g.RanLog.Errorf("Error setting up N1: %v", err)
 		return
 	}
-	g.GtpLog.Debugf("DL TEID: %s, UL TEID: %s", hex.EncodeToString(ranUe.GetDlTeid()), hex.EncodeToString(ranUe.GetUlTeid()))
+	for _, pduSessionId := range ranUe.GetPduSessionIds() {
+		g.GtpLog.Debugf("PDU session %d DL TEID: %s, UL TEID: %s", pduSessionId, hex.EncodeToString(ranUe.GetDlTeid(pduSessionId)), hex.EncodeToString(ranUe.GetUlTeid(pduSessionId)))
+	}
 
 	if err := g.releaseN1(ranUe); err != nil {
 		g.RanLog.Errorf("Error releasing N1: %v", err)
@@ -690,7 +701,7 @@ func (g *Gnb) handleUeDataPlanePacket(ueAddress *net.UDPAddr, buffer []byte) {
 
 	switch u := ue.(type) {
 	case *RanUe:
-		go formatGtpPacketAndWriteToGtpChannel(u.GetUlTeid(), buffer, g.gtpChannel, g.GnbLogger)
+		go formatGtpPacketAndWriteToGtpChannel(u.GetUlTeid(constant.PDU_SESSION_ID_0), buffer, g.gtpChannel, g.GnbLogger)
 	case *XnUe:
 		go formatGtpPacketAndWriteToGtpChannel(u.GetUlTeid(), buffer, g.gtpChannel, g.GnbLogger)
 	}
@@ -809,42 +820,44 @@ func (g *Gnb) processUeInitialization(ranUe *RanUe) error {
 	return nil
 }
 
-func (g *Gnb) processUePduSessionEstablishment(ranUe *RanUe) error {
+// processUePduSessionEstablishment relays one PDU session establishment of the UE
+// and returns the id of the established PDU session.
+func (g *Gnb) processUePduSessionEstablishment(ranUe *RanUe) (int64, error) {
 	g.NgapLog.Infof("Processing UE %s PDU session establishment", ranUe.GetMobileIdentityIMSI())
 
 	// receive pdu session establishment request from UE and send to AMF
 	pduSessionEstablishmentRequest := make([]byte, 1024)
 	n, err := ranUe.GetN1Conn().Read(pduSessionEstablishmentRequest)
 	if err != nil {
-		return fmt.Errorf("error receive pdu session establishment request from UE: %v", err)
+		return 0, fmt.Errorf("error receive pdu session establishment request from UE: %v", err)
 	}
 	g.NasLog.Tracef("Received %d bytes of PDU Session Establishment Request from UE", n)
 	g.NasLog.Debugln("Receive PDU Session Establishment Request from UE")
 
 	uplinkNasTransport, err := getUplinkNasTransport(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), g.plmnId, g.tai, pduSessionEstablishmentRequest[:n], g.gnbId)
 	if err != nil {
-		return fmt.Errorf("error get uplink nas transport: %v", err)
+		return 0, fmt.Errorf("error get uplink nas transport: %v", err)
 	}
 	g.NgapLog.Tracef("Get uplink NAS transport: %+v", uplinkNasTransport)
 
 	n, err = g.n2Conn.Write(uplinkNasTransport)
 	if err != nil {
-		return fmt.Errorf("error send uplink nas transport to AMF: %v", err)
+		return 0, fmt.Errorf("error send uplink nas transport to AMF: %v", err)
 	}
 	g.NgapLog.Tracef("Sent %d bytes of uplink NAS transport to AMF", n)
 	g.NgapLog.Debugln("Send PDU Session Establishment Request to AMF")
 
 	// wait dispatcher to receive ngap pdu session resource setup request from AMF
 
-	<-ranUe.GetPduSessionEstablishmentCompleteChan()
-	g.NgapLog.Infof("UE %s PDU session establishment completed", ranUe.GetMobileIdentityIMSI())
-	return nil
+	pduSessionId := <-ranUe.GetPduSessionEstablishmentCompleteChan()
+	g.NgapLog.Infof("UE %s PDU session %d establishment completed", ranUe.GetMobileIdentityIMSI(), pduSessionId)
+	return pduSessionId, nil
 }
 
 func (g *Gnb) processUePduSessionModifyIndication(ranUe *RanUe) error {
 	g.NgapLog.Infoln("Processing UE PDU Session Modify Indication")
 
-	pduSessionModifyIndicationTransfer, err := getPDUSessionResourceModifyIndicationTransfer(ranUe.GetDlTeid(), g.ranN3Ip, 1)
+	pduSessionModifyIndicationTransfer, err := getPDUSessionResourceModifyIndicationTransfer(ranUe.GetDlTeid(constant.PDU_SESSION_ID_0), g.ranN3Ip, 1)
 	if err != nil {
 		return fmt.Errorf("error get pdu session modify indication transfer: %v", err)
 	}

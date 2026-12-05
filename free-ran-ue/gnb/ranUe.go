@@ -3,6 +3,7 @@ package gnb
 import (
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 
@@ -43,19 +44,24 @@ func (g *RanUeNgapIdGenerator) ReleaseRanUeId(ranUeId int64) {
 	g.usedRanUeIds.Delete(ranUeId)
 }
 
+type ranUePduSession struct {
+	ulTeid []byte
+	dlTeid []byte
+}
+
 type RanUe struct {
 	amfUeNgapId int64
 	ranUeNgapId int64
 
 	mobileIdentity5GS *ie.MobileId5GS
 
-	ulTeid []byte
-	dlTeid []byte
+	pduSessions    map[int64]*ranUePduSession // pduSessionId -> PDU session
+	pduSessionsMtx sync.RWMutex
 
 	n1Conn           net.Conn
 	dataPlaneAddress *net.UDPAddr
 
-	pduSessionEstablishmentCompleteChan    chan struct{}
+	pduSessionEstablishmentCompleteChan    chan int64 // carries the established pduSessionId
 	ueContextReleaseCompleteChan           chan struct{}
 	pduSessionModifyIndicationCompleteChan chan struct{}
 
@@ -75,9 +81,11 @@ func NewRanUe(n1Conn net.Conn, ranUeNgapIdGenerator *RanUeNgapIdGenerator) *RanU
 
 		mobileIdentity5GS: &ie.MobileId5GS{},
 
+		pduSessions: make(map[int64]*ranUePduSession),
+
 		n1Conn: n1Conn,
 
-		pduSessionEstablishmentCompleteChan:    make(chan struct{}),
+		pduSessionEstablishmentCompleteChan:    make(chan int64),
 		ueContextReleaseCompleteChan:           make(chan struct{}),
 		pduSessionModifyIndicationCompleteChan: make(chan struct{}),
 
@@ -88,7 +96,11 @@ func NewRanUe(n1Conn net.Conn, ranUeNgapIdGenerator *RanUeNgapIdGenerator) *RanU
 
 func (r *RanUe) Release(ranUeNgapIdGenerator *RanUeNgapIdGenerator, teidGenerator *TeidGenerator) {
 	ranUeNgapIdGenerator.ReleaseRanUeId(r.ranUeNgapId)
-	teidGenerator.ReleaseTeid(r.dlTeid)
+	r.pduSessionsMtx.Lock()
+	for _, pduSession := range r.pduSessions {
+		teidGenerator.ReleaseTeid(pduSession.dlTeid)
+	}
+	r.pduSessionsMtx.Unlock()
 	close(r.pduSessionEstablishmentCompleteChan)
 	close(r.ueContextReleaseCompleteChan)
 	close(r.pduSessionModifyIndicationCompleteChan)
@@ -113,12 +125,44 @@ func (r *RanUe) GetMobileIdentityIMSI() string {
 	return fmt.Sprintf("%s%s%s%s", constant.UE_IMSI_PREFIX, parts[2], parts[3], parts[7])
 }
 
-func (r *RanUe) GetUlTeid() []byte {
-	return r.ulTeid
+// AddPduSession records a PDU session with its allocated DL TEID.
+func (r *RanUe) AddPduSession(pduSessionId int64, dlTeid []byte) {
+	r.pduSessionsMtx.Lock()
+	defer r.pduSessionsMtx.Unlock()
+	r.pduSessions[pduSessionId] = &ranUePduSession{dlTeid: dlTeid}
 }
 
-func (r *RanUe) GetDlTeid() []byte {
-	return r.dlTeid
+// GetPduSessionIds returns the ids of all recorded PDU sessions, in ascending order.
+func (r *RanUe) GetPduSessionIds() []int64 {
+	r.pduSessionsMtx.RLock()
+	defer r.pduSessionsMtx.RUnlock()
+
+	ids := make([]int64, 0, len(r.pduSessions))
+	for id := range r.pduSessions {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// GetUlTeid returns the UL TEID of the PDU session, or nil if it is unknown.
+func (r *RanUe) GetUlTeid(pduSessionId int64) []byte {
+	r.pduSessionsMtx.RLock()
+	defer r.pduSessionsMtx.RUnlock()
+	if pduSession, ok := r.pduSessions[pduSessionId]; ok {
+		return pduSession.ulTeid
+	}
+	return nil
+}
+
+// GetDlTeid returns the DL TEID of the PDU session, or nil if it is unknown.
+func (r *RanUe) GetDlTeid(pduSessionId int64) []byte {
+	r.pduSessionsMtx.RLock()
+	defer r.pduSessionsMtx.RUnlock()
+	if pduSession, ok := r.pduSessions[pduSessionId]; ok {
+		return pduSession.dlTeid
+	}
+	return nil
 }
 
 func (r *RanUe) GetN1Conn() net.Conn {
@@ -141,19 +185,23 @@ func (r *RanUe) SetMobileIdentity5GS(mobileIdentity5GS *ie.MobileId5GS) {
 	r.mobileIdentity5GS = mobileIdentity5GS
 }
 
-func (r *RanUe) SetUlTeid(ulTeid []byte) {
-	r.ulTeid = ulTeid
-}
-
-func (r *RanUe) SetDlTeid(dlTeid []byte) {
-	r.dlTeid = dlTeid
+// SetUlTeid sets the UL TEID of a PDU session already added with AddPduSession.
+func (r *RanUe) SetUlTeid(pduSessionId int64, ulTeid []byte) error {
+	r.pduSessionsMtx.Lock()
+	defer r.pduSessionsMtx.Unlock()
+	pduSession, ok := r.pduSessions[pduSessionId]
+	if !ok {
+		return fmt.Errorf("pdu session %d not found", pduSessionId)
+	}
+	pduSession.ulTeid = ulTeid
+	return nil
 }
 
 func (r *RanUe) SetDataPlaneAddress(dataPlaneAddress *net.UDPAddr) {
 	r.dataPlaneAddress = dataPlaneAddress
 }
 
-func (r *RanUe) GetPduSessionEstablishmentCompleteChan() chan struct{} {
+func (r *RanUe) GetPduSessionEstablishmentCompleteChan() chan int64 {
 	return r.pduSessionEstablishmentCompleteChan
 }
 

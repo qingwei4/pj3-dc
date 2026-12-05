@@ -155,11 +155,16 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 	ranUeNgapId := msg.RANUENGAPID.Value
 
 	var (
+		pduSessionId                           int64 = -1
 		nasPdu                                 []byte
 		pduSessionResourceSetupRequestTransfer ie.PDUSessionResourceSetupRequestTransfer
 	)
 
 	for _, pduSessionResourceSetupItem := range msg.PDUSessionResourceSetupListSUReq.List {
+		if pduSessionResourceSetupItem.PDUSessionID != nil {
+			pduSessionId = pduSessionResourceSetupItem.PDUSessionID.Value
+		}
+
 		if pduSessionResourceSetupItem.PDUSessionNASPDU != nil {
 			nasPdu = make([]byte, len(pduSessionResourceSetupItem.PDUSessionNASPDU.Value))
 			copy(nasPdu, pduSessionResourceSetupItem.PDUSessionNASPDU.Value)
@@ -176,6 +181,11 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		g.NgapLog.Tracef("Get PDU Session Resource Setup Request Transfer: %+v", pduSessionResourceSetupRequestTransfer)
 	}
 
+	if pduSessionId == -1 {
+		g.NgapLog.Errorf("Error pdu session resource setup: missing PDU session ID")
+		return
+	}
+
 	ueValue, exist := g.ranUeConns.Load(ranUeNgapId)
 	if !exist {
 		g.NgapLog.Errorf("Error pdu session resource setup: Ran UE with ranUeNgapId %d not found", ranUeNgapId)
@@ -188,13 +198,22 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		return
 	}
 
+	dlTeid := ranUe.GetDlTeid(pduSessionId)
+	if dlTeid == nil {
+		dlTeid = g.teidGenerator.AllocateTeid()
+		ranUe.AddPduSession(pduSessionId, dlTeid)
+	}
+
 	if pduSessionResourceSetupRequestTransfer.ProtocolIEs != nil {
 		for _, item := range pduSessionResourceSetupRequestTransfer.ProtocolIEs.List {
 			if item.ULNGUUPTNLInformation == nil {
 				continue
 			}
 			if gtpTunnel, ok := item.ULNGUUPTNLInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
-				ranUe.SetUlTeid(gtpTunnel.GTPTEID.Value)
+				if err := ranUe.SetUlTeid(pduSessionId, gtpTunnel.GTPTEID.Value); err != nil {
+					g.NgapLog.Errorf("Error set UL TEID: %v", err)
+					return
+				}
 			}
 		}
 	}
@@ -217,14 +236,14 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 	g.NgapLog.Tracef("Sent %d bytes of pdu session resource setup NASPDU to UE", n)
 	g.NgapLog.Debugln("Send pdu session resource setup NASPDU to UE")
 
-	ngapPduSessionResourceSetupResponseTransfer, err := getPduSessionResourceSetupResponseTransfer(ranUe.GetDlTeid(), g.ranN3Ip, 1, g.staticNrdc, qosFlowPerTNLInformationItem)
+	ngapPduSessionResourceSetupResponseTransfer, err := getPduSessionResourceSetupResponseTransfer(dlTeid, g.ranN3Ip, 1, g.staticNrdc, qosFlowPerTNLInformationItem)
 	if err != nil {
 		g.NgapLog.Errorf("Error get pdu session resource setup response transfer: %v", err)
 		return
 	}
 	g.NgapLog.Tracef("Get pdu session resource setup response transfer: %+v", ngapPduSessionResourceSetupResponseTransfer)
 
-	ngapPduSessionResourceSetupResponse, err := getPduSessionResourceSetupResponse(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), constant.PDU_SESSION_ID_0, ngapPduSessionResourceSetupResponseTransfer)
+	ngapPduSessionResourceSetupResponse, err := getPduSessionResourceSetupResponse(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), pduSessionId, ngapPduSessionResourceSetupResponseTransfer)
 	if err != nil {
 		g.NgapLog.Errorf("Error get pdu session resource setup response: %v", err)
 		return
@@ -239,7 +258,7 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 	g.NgapLog.Tracef("Sent %d bytes of pdu session resource setup response to AMF", n)
 	g.NgapLog.Debugln("Send pdu session resource setup response to AMF")
 
-	ranUe.GetPduSessionEstablishmentCompleteChan() <- struct{}{}
+	ranUe.GetPduSessionEstablishmentCompleteChan() <- pduSessionId
 }
 
 func (d *ngapDispatcher) ueContextReleaseProcessor(g *Gnb, msg *message.UEContextReleaseCommand) {
@@ -267,7 +286,7 @@ func (d *ngapDispatcher) ueContextReleaseProcessor(g *Gnb, msg *message.UEContex
 		return
 	}
 
-	ngapUeContextReleaseCompleteMessage, err := getNgapUeContextReleaseCompleteMessage(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), []int64{constant.PDU_SESSION_ID_0}, g.plmnId, g.tai, g.gnbId)
+	ngapUeContextReleaseCompleteMessage, err := getNgapUeContextReleaseCompleteMessage(ranUe.GetAmfUeId(), ranUe.GetRanUeId(), ranUe.GetPduSessionIds(), g.plmnId, g.tai, g.gnbId)
 	if err != nil {
 		g.NgapLog.Errorf("Error get ngap ue context release complete message: %v", err)
 		return

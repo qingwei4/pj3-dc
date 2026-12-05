@@ -50,6 +50,13 @@ type pduSessionEstablishmentAccept struct {
 	sd      [3]uint8
 }
 
+// ueSession holds the state of one PDU session of the UE.
+type ueSession struct {
+	pduSessionId uint8
+
+	pduSessionEstablishmentAccept
+}
+
 type dcRanDataPlane struct {
 	ip   string
 	port int
@@ -96,7 +103,9 @@ type Ue struct {
 	readFromTun chan []byte
 	readFromRan chan []byte
 
-	pduSessionEstablishmentAccept
+	// pduSessions[0] is PDU session 0 and pduSessions[1] is PDU session 1,
+	// established in this order.
+	pduSessions []*ueSession
 
 	*logger.UeLogger
 }
@@ -196,6 +205,11 @@ func NewUe(config *model.UeConfig, logger *logger.UeLogger) *Ue {
 		ueTunnelDeviceName: config.Ue.UeTunnelDevice,
 		ignoreSetupTunnel:  config.Ue.IgnoreSetupTunnel,
 
+		pduSessions: []*ueSession{
+			{pduSessionId: constant.PDU_SESSION_ID_0},
+			{pduSessionId: constant.PDU_SESSION_ID_1},
+		},
+
 		UeLogger: logger,
 	}
 }
@@ -216,12 +230,14 @@ func (u *Ue) Start(ctx context.Context, wg *sync.WaitGroup) error {
 		return err
 	}
 
-	if err := u.processPduSessionEstablishment(); err != nil {
-		u.UeLog.Errorf("Error processing PDU session establishment: %v", err)
-		if err := u.ranControlPlaneConn.Close(); err != nil {
-			u.UeLog.Errorf("Error closing RAN connection: %v", err)
+	for _, session := range u.pduSessions {
+		if err := u.processPduSessionEstablishment(session); err != nil {
+			u.UeLog.Errorf("Error processing PDU session %d establishment: %v", session.pduSessionId, err)
+			if err := u.ranControlPlaneConn.Close(); err != nil {
+				u.UeLog.Errorf("Error closing RAN connection: %v", err)
+			}
+			return err
 		}
-		return err
 	}
 
 	if err := u.connectToRanDataPlane(); err != nil {
@@ -534,17 +550,17 @@ func (u *Ue) processUeRegistration() error {
 	return nil
 }
 
-func (u *Ue) processPduSessionEstablishment() error {
-	u.PduLog.Infoln("Processing PDU session establishment")
+func (u *Ue) processPduSessionEstablishment(session *ueSession) error {
+	u.PduLog.Infof("Processing PDU session %d establishment", session.pduSessionId)
 
 	// send pdu session establishment request
-	pduSessionEstablishmentRequest, err := getPduSessionEstablishmentRequest(constant.PDU_SESSION_ID_0)
+	pduSessionEstablishmentRequest, err := getPduSessionEstablishmentRequest(session.pduSessionId)
 	if err != nil {
 		return fmt.Errorf("error get pdu session establishment request: %+v", err)
 	}
 	u.NasLog.Tracef("PDU session establishment request: %+v", pduSessionEstablishmentRequest)
 
-	ulNasTransportPduSessionEstablishmentRequest := getUlNasTransportMessage(pduSessionEstablishmentRequest, constant.PDU_SESSION_ID_0, ie.ReqType_InitialReq, u.pduSession.dnn, u.pduSession.sNssai)
+	ulNasTransportPduSessionEstablishmentRequest := getUlNasTransportMessage(pduSessionEstablishmentRequest, session.pduSessionId, ie.ReqType_InitialReq, u.pduSession.dnn, u.pduSession.sNssai)
 	u.NasLog.Tracef("UL NAS transport pdu session establishment request: %+v", ulNasTransportPduSessionEstablishmentRequest)
 
 	encodedUlNasTransportPduSessionEstablishmentRequest, err := nasEncode(ulNasTransportPduSessionEstablishmentRequest, u.secCtx, message.SecHdrTypeIntegrityProtectedAndCiphered)
@@ -580,11 +596,11 @@ func (u *Ue) processPduSessionEstablishment() error {
 	u.NasLog.Debugln("Receive NAS PDU Session Establishment Accept from RAN")
 
 	// store ue information
-	if err := u.extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTransport); err != nil {
+	if err := u.extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTransport, session); err != nil {
 		return fmt.Errorf("error extract ue information from nas pdu session establishment accept: %+v", err)
 	}
 
-	u.PduLog.Infof("UE %s PDU session establishment complete", u.supi)
+	u.PduLog.Infof("UE %s PDU session %d establishment complete", u.supi, session.pduSessionId)
 	return nil
 }
 
@@ -637,7 +653,7 @@ func (u *Ue) processUeDeregistration() error {
 	return nil
 }
 
-func (u *Ue) extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTransport *message.DLNASTransport) error {
+func (u *Ue) extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTransport *message.DLNASTransport, session *ueSession) error {
 	gsmMessage, err := getNasPduFromNasPduSessionEstablishmentAccept(dlNasTransport)
 	if err != nil {
 		return fmt.Errorf("error get nas pdu from nas pdu session establishment accept: %+v", err)
@@ -646,34 +662,41 @@ func (u *Ue) extractUeInformationFromNasPduSessionEstablishmentAccept(dlNasTrans
 
 	switch pduSessionEstablishmentAccept := gsmMessage.(type) {
 	case *message.PDUSessEstAccept:
+		if pduSessionEstablishmentAccept.PDUSessId != session.pduSessionId {
+			return fmt.Errorf("pdu session establishment accept is for pdu session %d, expected %d", pduSessionEstablishmentAccept.PDUSessId, session.pduSessionId)
+		}
+
 		if pduSessionEstablishmentAccept.PDUAddr != nil {
 			pduAddress := pduSessionEstablishmentAccept.PDUAddr.IPv4
-			u.pduSessionEstablishmentAccept.ueIp = fmt.Sprintf("%d.%d.%d.%d", pduAddress[0], pduAddress[1], pduAddress[2], pduAddress[3])
+			session.pduSessionEstablishmentAccept.ueIp = fmt.Sprintf("%d.%d.%d.%d", pduAddress[0], pduAddress[1], pduAddress[2], pduAddress[3])
 		}
-		u.PduLog.Infof("PDU session UE IP: %s", u.pduSessionEstablishmentAccept.ueIp)
+		u.PduLog.Infof("PDU session %d UE IP: %s", session.pduSessionId, session.pduSessionEstablishmentAccept.ueIp)
 
 		if pduSessionEstablishmentAccept.AuthoQosRules != nil {
 			qosRuleBytes, err := pduSessionEstablishmentAccept.AuthoQosRules.MarshalBinary()
 			if err != nil {
 				return fmt.Errorf("error marshal authorized qos rules: %+v", err)
 			}
-			u.pduSessionEstablishmentAccept.qosRule = qosRuleBytes
+			session.pduSessionEstablishmentAccept.qosRule = qosRuleBytes
 		}
-		u.nrdc.specifiedFlow = append(u.nrdc.specifiedFlow, util.GetQosRule(u.pduSessionEstablishmentAccept.qosRule, u.UeLogger)...)
-		u.PduLog.Infof("PDU session QoS rule: %+v", u.nrdc.specifiedFlow)
+		// the flow-based NR-DC split only applies to the traffic of PDU session 0
+		if session.pduSessionId == constant.PDU_SESSION_ID_0 {
+			u.nrdc.specifiedFlow = append(u.nrdc.specifiedFlow, util.GetQosRule(session.pduSessionEstablishmentAccept.qosRule, u.UeLogger)...)
+			u.PduLog.Infof("PDU session QoS rule: %+v", u.nrdc.specifiedFlow)
+		}
 
 		if pduSessionEstablishmentAccept.DNN != nil {
-			u.pduSessionEstablishmentAccept.dnn = pduSessionEstablishmentAccept.DNN.Value
+			session.pduSessionEstablishmentAccept.dnn = pduSessionEstablishmentAccept.DNN.Value
 		}
-		u.PduLog.Infof("PDU session DNN: %s", u.pduSessionEstablishmentAccept.dnn)
+		u.PduLog.Infof("PDU session DNN: %s", session.pduSessionEstablishmentAccept.dnn)
 
 		if pduSessionEstablishmentAccept.SNSSAI != nil {
-			u.pduSessionEstablishmentAccept.sst = pduSessionEstablishmentAccept.SNSSAI.SST
+			session.pduSessionEstablishmentAccept.sst = pduSessionEstablishmentAccept.SNSSAI.SST
 			if sd, err := hex.DecodeString(pduSessionEstablishmentAccept.SNSSAI.SD); err == nil {
-				copy(u.pduSessionEstablishmentAccept.sd[:], sd)
+				copy(session.pduSessionEstablishmentAccept.sd[:], sd)
 			}
 		}
-		u.PduLog.Infof("PDU session SNSSAI, sst: %d, sd: %s", u.pduSessionEstablishmentAccept.sst, fmt.Sprintf("%x%x%x", u.pduSessionEstablishmentAccept.sd[0], u.pduSessionEstablishmentAccept.sd[1], u.pduSessionEstablishmentAccept.sd[2]))
+		u.PduLog.Infof("PDU session SNSSAI, sst: %d, sd: %s", session.pduSessionEstablishmentAccept.sst, fmt.Sprintf("%x%x%x", session.pduSessionEstablishmentAccept.sd[0], session.pduSessionEstablishmentAccept.sd[1], session.pduSessionEstablishmentAccept.sd[2]))
 	case *message.PDUSessRelCmd:
 		return fmt.Errorf("not implemented: PDUSessionReleaseCommand")
 	case *message.PDUSessEstRej:
@@ -734,7 +757,7 @@ func (u *Ue) setupTunnelDevice() error {
 		return nil
 	}
 
-	waterInterface, err := bringUpUeTunnelDevice(u.ueTunnelDeviceName, u.ueIp)
+	waterInterface, err := bringUpUeTunnelDevice(u.ueTunnelDeviceName, u.pduSessions[0].ueIp)
 	if err != nil {
 		return fmt.Errorf("error bring up ue tunnel device: %+v", err)
 	}
@@ -939,8 +962,9 @@ func (u *Ue) GetRanDataPlaneConn() net.Conn {
 	return u.ranDataPlaneConn
 }
 
+// GetUeIp returns the UE IP of PDU session 0.
 func (u *Ue) GetUeIp() string {
-	return u.pduSessionEstablishmentAccept.ueIp
+	return u.pduSessions[0].ueIp
 }
 
 func (u *Ue) get5GmmCapability() *ie.Capability5GMM {
