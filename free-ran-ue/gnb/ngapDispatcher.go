@@ -257,7 +257,14 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 	g.NgapLog.Tracef("Sent %d bytes of pdu session resource setup NASPDU to UE", n)
 	g.NgapLog.Debugln("Send pdu session resource setup NASPDU to UE")
 
-	ngapPduSessionResourceSetupResponseTransfer, err := getPduSessionResourceSetupResponseTransfer(dlTeid, g.ranN3Ip, 1, onSecondaryRan, qosFlowPerTNLInformationItem)
+	// a PDU session on this RAN has only this RAN's DL tunnel, with no
+	// additional one on the secondary RAN, in both modes
+	var ngapPduSessionResourceSetupResponseTransfer []byte
+	if onSecondaryRan {
+		ngapPduSessionResourceSetupResponseTransfer, err = getPduSessionResourceSetupResponseTransferOnSecondaryRan(qosFlowPerTNLInformationItem)
+	} else {
+		ngapPduSessionResourceSetupResponseTransfer, err = getPduSessionResourceSetupResponseTransfer(dlTeid, g.ranN3Ip, 1, false, ie.QosFlowPerTNLInformationItem{})
+	}
 	if err != nil {
 		g.NgapLog.Errorf("Error get pdu session resource setup response transfer: %v", err)
 		return

@@ -275,9 +275,61 @@ var testBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases = []stru
 }{
 	{
 		name:    "testBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases",
-		dlTeid:  nil,
-		ranN3Ip: "10.0.1.2",
+		dlTeid:  []byte("\x00\x00\x00\x01"),
+		ranN3Ip: "127.0.0.1",
 		qosId:   1,
+		QosFlowPerTNLInformationItem: ie.QosFlowPerTNLInformationItem{
+			QosFlowPerTNLInformation: &ie.QosFlowPerTNLInformation{
+				UPTransportLayerInformation: &ie.UPTransportLayerInformation{
+					Choice: &ie.GTPTunnel{
+						GTPTEID: &ie.GTPTEID{
+							Value: aper.OctetString("\x00\x00\x00\x01"),
+						},
+						TransportLayerAddress: &ie.TransportLayerAddress{
+							Value: ngapConvertIPAddressToNgap("127.0.0.1"),
+						},
+					},
+				},
+				AssociatedQosFlowList: &ie.AssociatedQosFlowList{
+					List: []ie.AssociatedQosFlowItem{
+						{
+							QosFlowIdentifier: &ie.QosFlowIdentifier{
+								Value: 1,
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+}
+
+func TestBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases(t *testing.T) {
+	for _, testCase := range testBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			transferMessage := buildPduSessionResourceSetupResponseTransfer(testCase.dlTeid, testCase.ranN3Ip, testCase.qosId, true, testCase.QosFlowPerTNLInformationItem)
+			encodeTransferMessage, err := ie.MarshalBinary(&transferMessage)
+			if err != nil {
+				t.Fatalf("Failed to marshal pdu session resource setup response transfer message: %v", err)
+			}
+
+			decodeTransferMessage := &ie.PDUSessionResourceSetupResponseTransfer{}
+			if err := ie.UnmarshalBinary(encodeTransferMessage, decodeTransferMessage); err != nil {
+				t.Fatalf("Failed to unmarshal pdu session resource setup response transfer message: %v", err)
+			}
+			if !reflect.DeepEqual(&transferMessage, decodeTransferMessage) {
+				t.Fatalf("PDU session resource setup response transfer message mismatch")
+			}
+		})
+	}
+}
+
+var testBuildPduSessionResourceSetupResponseTransferOnSecondaryRanCases = []struct {
+	name string
+	ie.QosFlowPerTNLInformationItem
+}{
+	{
+		name: "testBuildPduSessionResourceSetupResponseTransferOnSecondaryRan",
 		QosFlowPerTNLInformationItem: ie.QosFlowPerTNLInformationItem{
 			QosFlowPerTNLInformation: &ie.QosFlowPerTNLInformation{
 				UPTransportLayerInformation: &ie.UPTransportLayerInformation{
@@ -305,12 +357,12 @@ var testBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases = []stru
 }
 
 // In dual RAN mode the PDU session runs on the secondary RAN, so the transfer's
-// DL tunnel must be the one the secondary RAN set up over Xn, not one on this
-// RAN, and there is no additional DL tunnel.
-func TestBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases(t *testing.T) {
-	for _, testCase := range testBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases {
+// DL tunnel must be the one the secondary RAN set up over Xn, and there is no
+// additional DL tunnel.
+func TestBuildPduSessionResourceSetupResponseTransferOnSecondaryRan(t *testing.T) {
+	for _, testCase := range testBuildPduSessionResourceSetupResponseTransferOnSecondaryRanCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			encodeTransferMessage, err := getPduSessionResourceSetupResponseTransfer(testCase.dlTeid, testCase.ranN3Ip, testCase.qosId, true, testCase.QosFlowPerTNLInformationItem)
+			encodeTransferMessage, err := getPduSessionResourceSetupResponseTransferOnSecondaryRan(testCase.QosFlowPerTNLInformationItem)
 			if err != nil {
 				t.Fatalf("Failed to get pdu session resource setup response transfer message: %v", err)
 			}
@@ -329,8 +381,8 @@ func TestBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases(t *test
 	}
 }
 
-func TestGetPduSessionResourceSetupResponseTransferWithNRDCWithoutSecondaryRanTunnel(t *testing.T) {
-	if _, err := getPduSessionResourceSetupResponseTransfer(nil, "10.0.1.2", 1, true, ie.QosFlowPerTNLInformationItem{}); err == nil {
+func TestGetPduSessionResourceSetupResponseTransferOnSecondaryRanWithoutTunnel(t *testing.T) {
+	if _, err := getPduSessionResourceSetupResponseTransferOnSecondaryRan(ie.QosFlowPerTNLInformationItem{}); err == nil {
 		t.Fatalf("expected an error without the secondary RAN's DL tunnel")
 	}
 }
