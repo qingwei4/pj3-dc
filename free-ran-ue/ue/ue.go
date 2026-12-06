@@ -56,7 +56,11 @@ type ueSession struct {
 
 	pduSessionEstablishmentAccept
 
+	// the RAN data plane address the session dials, and the local IP it
+	// dials from (empty lets the system choose)
+	ranDataPlaneIp   string
 	ranDataPlanePort int
+	localDataPlaneIp string
 	ranDataPlaneConn net.Conn
 
 	ueTunnelDeviceName string
@@ -82,8 +86,6 @@ type nrdc struct {
 
 type Ue struct {
 	ranControlPlaneIp string
-	ranDataPlaneIp    string
-	localDataPlaneIp  string
 
 	ranControlPlanePort int
 
@@ -153,8 +155,6 @@ func NewUe(config *model.UeConfig, logger *logger.UeLogger) *Ue {
 
 	return &Ue{
 		ranControlPlaneIp: config.Ue.RanControlPlaneIp,
-		ranDataPlaneIp:    config.Ue.RanDataPlaneIp,
-		localDataPlaneIp:  config.Ue.LocalDataPlaneIp,
 
 		ranControlPlanePort: config.Ue.RanControlPlanePort,
 
@@ -206,22 +206,32 @@ func NewUe(config *model.UeConfig, logger *logger.UeLogger) *Ue {
 
 		ignoreSetupTunnel: config.Ue.IgnoreSetupTunnel,
 
-		// each PDU session's tunnel device is the configured name plus the
-		// session index, e.g. ueTun0 and ueTun1
-		pduSessions: []*ueSession{
-			{
-				pduSessionId:       constant.PDU_SESSION_ID_0,
-				ranDataPlanePort:   config.Ue.RanDataPlanePort,
-				ueTunnelDeviceName: config.Ue.UeTunnelDevice + "0",
-			},
-			{
-				pduSessionId:       constant.PDU_SESSION_ID_1,
-				ranDataPlanePort:   config.Ue.RanDataPlanePort2,
-				ueTunnelDeviceName: config.Ue.UeTunnelDevice + "1",
-			},
-		},
+		pduSessions: newUeSessions(config),
 
 		UeLogger: logger,
+	}
+}
+
+// newUeSessions returns the UE's PDU sessions in the order they are
+// established. Each dials its own RAN data plane address and gets its own
+// tunnel device, named the configured name plus the session index, e.g.
+// ueTun0 and ueTun1.
+func newUeSessions(config *model.UeConfig) []*ueSession {
+	return []*ueSession{
+		{
+			pduSessionId:       constant.PDU_SESSION_ID_0,
+			ranDataPlaneIp:     config.Ue.RanDataPlaneIp,
+			ranDataPlanePort:   config.Ue.RanDataPlanePort,
+			localDataPlaneIp:   config.Ue.LocalDataPlaneIp,
+			ueTunnelDeviceName: config.Ue.UeTunnelDevice + "0",
+		},
+		{
+			pduSessionId:       constant.PDU_SESSION_ID_1,
+			ranDataPlaneIp:     config.Ue.RanDataPlaneIp,
+			ranDataPlanePort:   config.Ue.RanDataPlanePort2,
+			localDataPlaneIp:   config.Ue.LocalDataPlaneIp,
+			ueTunnelDeviceName: config.Ue.UeTunnelDevice + "1",
+		},
 	}
 }
 
@@ -326,15 +336,15 @@ func (u *Ue) connectToRanControlPlane() error {
 }
 
 // connectToRanDataPlane dials one RAN data plane connection per PDU session,
-// all to the same RAN IP but each to its session's port, and sends the
-// initial packet on each so the RAN learns the UE's address for that session.
+// each to its session's RAN data plane address, and sends the initial packet
+// on each so the RAN learns the UE's address for that session.
 func (u *Ue) connectToRanDataPlane() error {
 	u.RanLog.Infoln("Connecting to RAN data plane")
 
 	for _, session := range u.pduSessions {
-		u.RanLog.Tracef("PDU session %d RAN data plane address: %s:%d", session.pduSessionId, u.ranDataPlaneIp, session.ranDataPlanePort)
+		u.RanLog.Tracef("PDU session %d RAN data plane address: %s:%d", session.pduSessionId, session.ranDataPlaneIp, session.ranDataPlanePort)
 
-		conn, err := util.UdpDialWithOptionalLocalAddress(u.ranDataPlaneIp, session.ranDataPlanePort, u.localDataPlaneIp)
+		conn, err := util.UdpDialWithOptionalLocalAddress(session.ranDataPlaneIp, session.ranDataPlanePort, session.localDataPlaneIp)
 		if err != nil {
 			return fmt.Errorf("error dial RAN data plane for PDU session %d: %+v", session.pduSessionId, err)
 		}
@@ -347,7 +357,7 @@ func (u *Ue) connectToRanDataPlane() error {
 		}
 		u.RanLog.Debugf("Sent initial packet to RAN data plane UDP server for PDU session %d", session.pduSessionId)
 
-		u.RanLog.Infof("PDU session %d connected to RAN data plane: %s:%d", session.pduSessionId, u.ranDataPlaneIp, session.ranDataPlanePort)
+		u.RanLog.Infof("PDU session %d connected to RAN data plane: %s:%d", session.pduSessionId, session.ranDataPlaneIp, session.ranDataPlanePort)
 	}
 
 	if u.isNrdcEnabled() {
