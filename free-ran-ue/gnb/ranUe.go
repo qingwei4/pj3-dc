@@ -44,6 +44,24 @@ func (g *RanUeNgapIdGenerator) ReleaseRanUeId(ranUeId int64) {
 	g.usedRanUeIds.Delete(ranUeId)
 }
 
+// pduSessionIds lists the PDU sessions every RAN UE establishes, in order. A
+// PDU session's index in it is also the index of the RAN data plane server
+// that carries its traffic.
+var pduSessionIds = [constant.PDU_SESSION_NUM]int64{constant.PDU_SESSION_ID_0, constant.PDU_SESSION_ID_1}
+
+// pduSessionIndex returns the index of the PDU session in pduSessionIds.
+func pduSessionIndex(pduSessionId int64) (int, bool) {
+	index := slices.Index(pduSessionIds[:], pduSessionId)
+	return index, index >= 0
+}
+
+// ranUePduSessionRef points to one PDU session of a RAN UE. It is what
+// dlTeidToUe holds for a RAN UE, so a DL TEID leads to its PDU session.
+type ranUePduSessionRef struct {
+	ranUe        *RanUe
+	pduSessionId int64
+}
+
 type ranUePduSession struct {
 	ulTeid []byte
 	dlTeid []byte
