@@ -47,6 +47,10 @@ func (g *RanUeNgapIdGenerator) ReleaseRanUeId(ranUeId int64) {
 type ranUePduSession struct {
 	ulTeid []byte
 	dlTeid []byte
+
+	// the UE's address on the RAN data plane for this PDU session, learned
+	// from the initial packet the UE sends for it
+	dataPlaneAddress *net.UDPAddr
 }
 
 type RanUe struct {
@@ -58,8 +62,7 @@ type RanUe struct {
 	pduSessions    map[int64]*ranUePduSession // pduSessionId -> PDU session
 	pduSessionsMtx sync.RWMutex
 
-	n1Conn           net.Conn
-	dataPlaneAddress *net.UDPAddr
+	n1Conn net.Conn
 
 	pduSessionEstablishmentCompleteChan    chan int64 // carries the established pduSessionId
 	ueContextReleaseCompleteChan           chan struct{}
@@ -169,8 +172,15 @@ func (r *RanUe) GetN1Conn() net.Conn {
 	return r.n1Conn
 }
 
-func (r *RanUe) GetDataPlaneAddress() *net.UDPAddr {
-	return r.dataPlaneAddress
+// GetDataPlaneAddress returns the UE's data plane address for the PDU session,
+// or nil if the session is unknown or its address is not learned yet.
+func (r *RanUe) GetDataPlaneAddress(pduSessionId int64) *net.UDPAddr {
+	r.pduSessionsMtx.RLock()
+	defer r.pduSessionsMtx.RUnlock()
+	if pduSession, ok := r.pduSessions[pduSessionId]; ok {
+		return pduSession.dataPlaneAddress
+	}
+	return nil
 }
 
 func (r *RanUe) SetAmfUeId(amfUeId int64) {
@@ -197,8 +207,17 @@ func (r *RanUe) SetUlTeid(pduSessionId int64, ulTeid []byte) error {
 	return nil
 }
 
-func (r *RanUe) SetDataPlaneAddress(dataPlaneAddress *net.UDPAddr) {
-	r.dataPlaneAddress = dataPlaneAddress
+// SetDataPlaneAddress sets the UE's data plane address for a PDU session
+// already added with AddPduSession.
+func (r *RanUe) SetDataPlaneAddress(pduSessionId int64, dataPlaneAddress *net.UDPAddr) error {
+	r.pduSessionsMtx.Lock()
+	defer r.pduSessionsMtx.Unlock()
+	pduSession, ok := r.pduSessions[pduSessionId]
+	if !ok {
+		return fmt.Errorf("pdu session %d not found", pduSessionId)
+	}
+	pduSession.dataPlaneAddress = dataPlaneAddress
+	return nil
 }
 
 func (r *RanUe) GetPduSessionEstablishmentCompleteChan() chan int64 {

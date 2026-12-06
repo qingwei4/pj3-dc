@@ -156,7 +156,8 @@ func forwardPacketToUe(gtpPacket []byte, ranDataPlaneServer *net.UDPConn, dlTeid
 	switch u := ue.(type) {
 	case *RanUe:
 		gnbLogger.GtpLog.Debugf("Loaded UE %s for DL TEID: %s", u.GetMobileIdentityIMSI(), teid)
-		dataPlaneAddress := u.GetDataPlaneAddress()
+		// TODO: only PDU session 0 is wired to the data plane for now
+		dataPlaneAddress := u.GetDataPlaneAddress(constant.PDU_SESSION_ID_0)
 		if dataPlaneAddress == nil {
 			gnbLogger.GtpLog.Warnf("RAN UE %s data plane address not set yet, dropping packet", u.GetMobileIdentityIMSI())
 			return

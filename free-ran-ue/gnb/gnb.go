@@ -682,7 +682,11 @@ func (g *Gnb) handleUeDataPlaneInitialPacket(ueAddress *net.UDPAddr, imsi string
 
 	switch dlTeidAndUeTypeInstance.ueType {
 	case constant.UE_TYPE_RAN:
-		ue.(*RanUe).SetDataPlaneAddress(ueAddress)
+		// TODO: only PDU session 0 is wired to the data plane for now
+		if err := ue.(*RanUe).SetDataPlaneAddress(constant.PDU_SESSION_ID_0, ueAddress); err != nil {
+			g.RanLog.Errorf("Error set data plane address for UE %s: %v", ue.(*RanUe).GetMobileIdentityIMSI(), err)
+			return
+		}
 		g.addressToUe.Store(ueAddress.String(), ue)
 		g.RanLog.Infof("Set data plane address %s for UE: %s", ueAddress.String(), ue.(*RanUe).GetMobileIdentityIMSI())
 	case constant.UE_TYPE_XN:
