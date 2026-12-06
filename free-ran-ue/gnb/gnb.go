@@ -31,6 +31,14 @@ type dlTeidAndUeType struct {
 	ueType constant.UeType
 }
 
+// imsiAndServerIndex identifies a data plane initial packet the gNB waits
+// for: the IMSI it carries and the RAN data plane server it arrives on. A RAN
+// UE sends one per PDU session, each on that session's server.
+type imsiAndServerIndex struct {
+	imsi        string
+	serverIndex int
+}
+
 // ranDataPlaneServer is one of the UDP servers UE data plane traffic arrives
 // on. Server 0 listens on ranDataPlanePort and server 1 on ranDataPlanePort2;
 // a RAN UE's PDU session uses the server whose index is the session's index in
@@ -39,6 +47,10 @@ type ranDataPlaneServer struct {
 	port int
 	conn *net.UDPConn
 }
+
+// xnUeRanDataPlaneServerIndex is the RAN data plane server an Xn UE's traffic
+// goes through: the UE dials ranDataPlanePort for its DC data plane.
+const xnUeRanDataPlaneServerIndex = 0
 
 type xnInterface struct {
 	enable       bool
@@ -93,8 +105,8 @@ type Gnb struct {
 	ranUeConns            sync.Map // ranUeId -> *RanUe
 	xnUeConns             sync.Map // *XnUe -> struct{}
 	dlTeidToUe            sync.Map // dlTeid -> ranUePduSessionRef or *XnUe
-	addressToUe           sync.Map // UDP address -> *(Ran/Xn)Ue
-	imsiTodlTeidAndUeType sync.Map // imsi -> dlTeidAndUeType
+	addressToUe           sync.Map // UDP address -> ranUePduSessionRef or *XnUe
+	imsiTodlTeidAndUeType sync.Map // imsiAndServerIndex -> dlTeidAndUeType
 
 	gtpChannel chan []byte
 
@@ -525,26 +537,52 @@ func (g *Gnb) setupN1(ranUe *RanUe) error {
 			return err
 		}
 
-		dlTeid := ranUe.GetDlTeid(pduSessionId)
-
-		g.dlTeidToUe.Store(hex.EncodeToString(dlTeid), ranUePduSessionRef{ranUe: ranUe, pduSessionId: pduSessionId})
-		g.GtpLog.Debugf("Stored RAN UE %s PDU session %d with DL TEID %s to dlTeidToUe", ranUe.GetMobileIdentityIMSI(), pduSessionId, hex.EncodeToString(dlTeid))
-
-		// TODO: only PDU session 0's data plane address is learned for now,
-		// since imsiTodlTeidAndUeType holds one entry per IMSI
-		if pduSessionId != constant.PDU_SESSION_ID_0 {
-			continue
+		if err := g.addRanUePduSessionToDataPlane(ranUe, pduSessionId); err != nil {
+			return err
 		}
-
-		g.imsiTodlTeidAndUeType.Store(ranUe.GetMobileIdentityIMSI(), dlTeidAndUeType{
-			dlTeid: dlTeid,
-			ueType: constant.UE_TYPE_RAN,
-		})
-		g.GtpLog.Debugf("Sent DL TEID %s to imsiTodlTeidAndUeType", hex.EncodeToString(dlTeid))
 	}
 
 	g.RanLog.Infof("UE %s N1 setup complete", ranUe.GetMobileIdentityIMSI())
 	return nil
+}
+
+// addRanUePduSessionToDataPlane makes a RAN UE's PDU session reachable on the
+// data plane: its DL TEID leads to the session, and the initial packet the UE
+// sends for it on the session's RAN data plane server is matched to it.
+func (g *Gnb) addRanUePduSessionToDataPlane(ranUe *RanUe, pduSessionId int64) error {
+	serverIndex, ok := pduSessionIndex(pduSessionId)
+	if !ok {
+		return fmt.Errorf("PDU session %d has no RAN data plane server", pduSessionId)
+	}
+	imsi := ranUe.GetMobileIdentityIMSI()
+	dlTeid := ranUe.GetDlTeid(pduSessionId)
+
+	g.dlTeidToUe.Store(hex.EncodeToString(dlTeid), ranUePduSessionRef{ranUe: ranUe, pduSessionId: pduSessionId})
+	g.GtpLog.Debugf("Stored RAN UE %s PDU session %d with DL TEID %s to dlTeidToUe", imsi, pduSessionId, hex.EncodeToString(dlTeid))
+
+	g.imsiTodlTeidAndUeType.Store(imsiAndServerIndex{imsi: imsi, serverIndex: serverIndex}, dlTeidAndUeType{
+		dlTeid: dlTeid,
+		ueType: constant.UE_TYPE_RAN,
+	})
+	g.GtpLog.Debugf("Sent DL TEID %s to imsiTodlTeidAndUeType for RAN data plane server %d", hex.EncodeToString(dlTeid), serverIndex)
+	return nil
+}
+
+// removeRanUeFromDataPlane removes every PDU session of the RAN UE from
+// dlTeidToUe and addressToUe. It has to run before the UE's DL TEIDs are
+// released, so a DL TEID handed out again never leads to this UE. An entry
+// another UE has taken over since is left alone.
+func (g *Gnb) removeRanUeFromDataPlane(ranUe *RanUe) {
+	for _, pduSessionId := range ranUe.GetPduSessionIds() {
+		ref := ranUePduSessionRef{ranUe: ranUe, pduSessionId: pduSessionId}
+		if dlTeid := ranUe.GetDlTeid(pduSessionId); dlTeid != nil {
+			g.dlTeidToUe.CompareAndDelete(hex.EncodeToString(dlTeid), ref)
+		}
+		if dataPlaneAddress := ranUe.GetDataPlaneAddress(pduSessionId); dataPlaneAddress != nil {
+			g.addressToUe.CompareAndDelete(dataPlaneAddress.String(), ref)
+		}
+	}
+	g.GtpLog.Debugf("Removed RAN UE %s from dlTeidToUe and addressToUe", ranUe.GetMobileIdentityIMSI())
 }
 
 func (g *Gnb) releaseN1(ranUe *RanUe) error {
@@ -653,6 +691,7 @@ func (g *Gnb) handleRanConnection(ctx context.Context, ranUe *RanUe) {
 			g.RanLog.Errorf("Error closing UE connection: %v", err)
 		}
 		g.RanLog.Infof("Closed UE connection from: %v", ranUe.GetN1Conn().RemoteAddr())
+		g.removeRanUeFromDataPlane(ranUe)
 		ranUe.Release(g.ranUeNgapIdGenerator, g.teidGenerator)
 		g.ranUeConns.Delete(ranUe.GetRanUeId())
 	}()
@@ -699,21 +738,18 @@ func (g *Gnb) startDataPlaneProcessor(serverIndex int, server *ranDataPlaneServe
 	}
 }
 
+// handleUeDataPlaneInitialPacket learns the UE's data plane address from the
+// initial packet it sends on the serverIndex-th RAN data plane server. The
+// server tells which of the UE's PDU sessions the packet is for.
 func (g *Gnb) handleUeDataPlaneInitialPacket(serverIndex int, ueAddress *net.UDPAddr, imsi string) {
-	// TODO: imsiTodlTeidAndUeType holds only PDU session 0's DL TEID for now,
-	// so an initial packet on another server would take PDU session 0's entry
-	// and give PDU session 0 the wrong address
-	if serverIndex != 0 {
-		g.RanLog.Warnf("Ignored data plane initial packet from %s on RAN data plane server %d: not supported yet", ueAddress.String(), serverIndex)
-		return
-	}
+	key := imsiAndServerIndex{imsi: imsi, serverIndex: serverIndex}
 
 	var dlTeidAndUeTypeInstance dlTeidAndUeType
 	for try := 0; ; try += 1 {
-		dlTeidAndUeTypeValue, exists := g.imsiTodlTeidAndUeType.Load(imsi)
+		dlTeidAndUeTypeValue, exists := g.imsiTodlTeidAndUeType.LoadAndDelete(key)
 		if !exists {
 			if try == 100 {
-				g.RanLog.Errorf("No DL TEID and UE type found for IMSI: %s", imsi)
+				g.RanLog.Errorf("No DL TEID and UE type found for IMSI %s on RAN data plane server %d", imsi, serverIndex)
 				return
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -722,8 +758,6 @@ func (g *Gnb) handleUeDataPlaneInitialPacket(serverIndex int, ueAddress *net.UDP
 			break
 		}
 	}
-
-	g.imsiTodlTeidAndUeType.Delete(imsi)
 
 	ue, exists := g.dlTeidToUe.Load(hex.EncodeToString(dlTeidAndUeTypeInstance.dlTeid))
 	if !exists {
@@ -738,7 +772,7 @@ func (g *Gnb) handleUeDataPlaneInitialPacket(serverIndex int, ueAddress *net.UDP
 			g.RanLog.Errorf("Error set data plane address for UE %s: %v", ref.ranUe.GetMobileIdentityIMSI(), err)
 			return
 		}
-		g.addressToUe.Store(ueAddress.String(), ref.ranUe)
+		g.addressToUe.Store(ueAddress.String(), ref)
 		g.RanLog.Infof("Set data plane address %s for UE %s PDU session %d", ueAddress.String(), ref.ranUe.GetMobileIdentityIMSI(), ref.pduSessionId)
 	case constant.UE_TYPE_XN:
 		ue.(*XnUe).SetDataPlaneAddress(ueAddress)
@@ -755,8 +789,8 @@ func (g *Gnb) handleUeDataPlanePacket(ueAddress *net.UDPAddr, buffer []byte) {
 	}
 
 	switch u := ue.(type) {
-	case *RanUe:
-		go formatGtpPacketAndWriteToGtpChannel(u.GetUlTeid(constant.PDU_SESSION_ID_0), buffer, g.gtpChannel, g.GnbLogger)
+	case ranUePduSessionRef:
+		go formatGtpPacketAndWriteToGtpChannel(u.ranUe.GetUlTeid(u.pduSessionId), buffer, g.gtpChannel, g.GnbLogger)
 	case *XnUe:
 		go formatGtpPacketAndWriteToGtpChannel(u.GetUlTeid(), buffer, g.gtpChannel, g.GnbLogger)
 	}

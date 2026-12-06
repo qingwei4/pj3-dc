@@ -185,7 +185,7 @@ func xnPduSessionResourceSetupProcessor(g *Gnb, conn net.Conn, imsi string, msg 
 	g.dlTeidToUe.Store(hex.EncodeToString(xnUe.GetDlTeid()), xnUe)
 	g.XnLog.Debugf("Stored XN UE %s with DL TEID %s to dlTeidToUe", xnUe.GetIMSI(), hex.EncodeToString(xnUe.GetDlTeid()))
 
-	g.imsiTodlTeidAndUeType.Store(imsi, dlTeidAndUeType{
+	g.imsiTodlTeidAndUeType.Store(imsiAndServerIndex{imsi: imsi, serverIndex: xnUeRanDataPlaneServerIndex}, dlTeidAndUeType{
 		dlTeid: xnUe.GetDlTeid(),
 		ueType: constant.UE_TYPE_XN,
 	})
@@ -345,7 +345,7 @@ func xnPduSessionResourceModifyConfirmProcessor(g *Gnb, conn net.Conn, imsi stri
 	g.dlTeidToUe.Store(hex.EncodeToString(xnUe.GetDlTeid()), xnUe)
 	g.XnLog.Debugf("Stored XN UE %s with DL TEID %s to dlTeidToUe", xnUe.GetIMSI(), hex.EncodeToString(xnUe.GetDlTeid()))
 
-	g.imsiTodlTeidAndUeType.Store(imsi, dlTeidAndUeType{
+	g.imsiTodlTeidAndUeType.Store(imsiAndServerIndex{imsi: imsi, serverIndex: xnUeRanDataPlaneServerIndex}, dlTeidAndUeType{
 		dlTeid: xnUe.GetDlTeid(),
 		ueType: constant.UE_TYPE_XN,
 	})

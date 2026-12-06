@@ -184,8 +184,7 @@ func forwardPacketToUe(gtpPacket []byte, ranDataPlaneServers []*ranDataPlaneServ
 			gnbLogger.GtpLog.Warnf("XN UE %s data plane address not set yet, dropping packet", u.GetIMSI())
 			return
 		}
-		// the UE dials ranDataPlanePort for its DC data plane, i.e. server 0
-		n, err := ranDataPlaneServers[0].conn.WriteToUDP(payload, dataPlaneAddress)
+		n, err := ranDataPlaneServers[xnUeRanDataPlaneServerIndex].conn.WriteToUDP(payload, dataPlaneAddress)
 		if err != nil {
 			gnbLogger.GtpLog.Warnf("Error writing GTP packet to XN UE: %v", err)
 			return
