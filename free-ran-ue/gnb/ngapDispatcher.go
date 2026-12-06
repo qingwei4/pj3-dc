@@ -145,6 +145,24 @@ func (d *ngapDispatcher) initialContextSetupProcessor(g *Gnb, msg *message.Initi
 	g.NgapLog.Debugln("Send initial context setup NASPDU to UE %s", ranUe.GetMobileIdentityIMSI())
 }
 
+// getUlTeidFromPduSessionResourceSetupRequestTransfer returns the UL TEID of
+// the PDU session's own UL tunnel (UL NG-U UP TNL Information), or nil if the
+// transfer carries none.
+func getUlTeidFromPduSessionResourceSetupRequestTransfer(transfer *ie.PDUSessionResourceSetupRequestTransfer) []byte {
+	if transfer.ProtocolIEs == nil {
+		return nil
+	}
+	for _, item := range transfer.ProtocolIEs.List {
+		if item.ULNGUUPTNLInformation == nil {
+			continue
+		}
+		if gtpTunnel, ok := item.ULNGUUPTNLInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
+			return gtpTunnel.GTPTEID.Value
+		}
+	}
+	return nil
+}
+
 func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.PDUSessionResourceSetupRequest, ngapRaw []byte) {
 	if msg.AMFUENGAPID == nil || msg.RANUENGAPID == nil || msg.PDUSessionResourceSetupListSUReq == nil {
 		g.NgapLog.Errorf("Error pdu session resource setup: missing mandatory IE")
@@ -204,17 +222,10 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		ranUe.AddPduSession(pduSessionId, dlTeid)
 	}
 
-	if pduSessionResourceSetupRequestTransfer.ProtocolIEs != nil {
-		for _, item := range pduSessionResourceSetupRequestTransfer.ProtocolIEs.List {
-			if item.ULNGUUPTNLInformation == nil {
-				continue
-			}
-			if gtpTunnel, ok := item.ULNGUUPTNLInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
-				if err := ranUe.SetUlTeid(pduSessionId, gtpTunnel.GTPTEID.Value); err != nil {
-					g.NgapLog.Errorf("Error set UL TEID: %v", err)
-					return
-				}
-			}
+	if ulTeid := getUlTeidFromPduSessionResourceSetupRequestTransfer(&pduSessionResourceSetupRequestTransfer); ulTeid != nil {
+		if err := ranUe.SetUlTeid(pduSessionId, ulTeid); err != nil {
+			g.NgapLog.Errorf("Error set UL TEID: %v", err)
+			return
 		}
 	}
 

@@ -139,24 +139,19 @@ func xnPduSessionResourceSetupProcessor(g *Gnb, conn net.Conn, imsi string, msg 
 		}
 	}
 
+	// the whole PDU session runs on this RAN in dual RAN mode, so its uplink
+	// goes through the PDU session's own UL tunnel. Without it there is
+	// nothing to set up: no reply, so the master RAN's Xn request fails.
+	ulTeid := getUlTeidFromPduSessionResourceSetupRequestTransfer(&pduSessionResourceSetupRequestTransfer)
+	if ulTeid == nil {
+		g.XnLog.Warnf("Error pdu session resource setup request transfer for UE %s: missing UL TEID", imsi)
+		return
+	}
+
 	xnUe := NewXnUe(imsi, g.teidGenerator.AllocateTeid(), nil)
+	xnUe.SetUlTeid(ulTeid)
 	g.xnUeConns.Store(xnUe, struct{}{})
 	g.XnLog.Debugf("Allocated DLTEID for XnUe: %s", hex.EncodeToString(xnUe.GetDlTeid()))
-
-	if pduSessionResourceSetupRequestTransfer.ProtocolIEs != nil {
-		for _, item := range pduSessionResourceSetupRequestTransfer.ProtocolIEs.List {
-			if item.AdditionalULNGUUPTNLInformation == nil || len(item.AdditionalULNGUUPTNLInformation.List) == 0 {
-				continue
-			}
-			nguUpTnlInformation := item.AdditionalULNGUUPTNLInformation.List[0].NGUUPTNLInformation
-			if nguUpTnlInformation == nil {
-				continue
-			}
-			if gtpTunnel, ok := nguUpTnlInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
-				xnUe.SetUlTeid(gtpTunnel.GTPTEID.Value)
-			}
-		}
-	}
 
 	// DC QoS Flow per TNL Information
 	dcQosFlowPerTNLInformationItem := buildDCQosFlowPerTNLInformationItem(xnUe.GetDlTeid(), g.ranN3Ip)
