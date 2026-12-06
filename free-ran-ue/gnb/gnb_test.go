@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/hex"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
 	loggergoUtil "github.com/Alonza0314/logger-go/v2/util"
+	"github.com/free-ran-ue/free-ran-ue/v2/constant"
 	"github.com/free-ran-ue/free-ran-ue/v2/logger"
 	"github.com/free5gc/nas/ie"
 )
@@ -93,5 +95,49 @@ func TestRanUePduSessionDataPlane(t *testing.T) {
 		if _, exists := g.addressToUe.Load(ueAddresses[serverIndex].String()); exists {
 			t.Fatalf("PDU session %d still in addressToUe after removal", pduSessionId)
 		}
+	}
+}
+
+// TestRanUePduSessionDataPlaneDualRan checks that in dual RAN mode only PDU
+// session 0 joins this RAN's data plane: PDU session 1 runs on the secondary
+// RAN, so this RAN must not wait for its initial packet or map a DL TEID to it.
+func TestRanUePduSessionDataPlaneDualRan(t *testing.T) {
+	gnbLogger := logger.NewGnbLogger(loggergoUtil.LogLevelString("error"), "", true)
+	g := &Gnb{GnbLogger: &gnbLogger}
+
+	mobileIdentity5GS := new(ie.MobileId5GS)
+	if err := mobileIdentity5GS.UnmarshalBinary([]byte{0x01, 0x02, 0xf8, 0x39, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10}); err != nil {
+		t.Fatalf("unexpected error unmarshaling mobile identity: %v", err)
+	}
+	ranUe := NewRanUe(nil, NewRanUeNgapIdGenerator())
+	ranUe.SetMobileIdentity5GS(mobileIdentity5GS)
+	ranUe.ActivateNrdc()
+	imsi := ranUe.GetMobileIdentityIMSI()
+
+	// as the NGAP dispatcher records them in dual RAN mode
+	dlTeid := NewTeidGenerator().AllocateTeid()
+	ranUe.AddPduSession(constant.PDU_SESSION_ID_0, dlTeid)
+	ranUe.AddPduSession(constant.PDU_SESSION_ID_1, nil)
+
+	for _, pduSessionId := range pduSessionIds {
+		if err := g.addRanUePduSessionToDataPlane(ranUe, pduSessionId); err != nil {
+			t.Fatalf("unexpected error adding PDU session %d to data plane: %v", pduSessionId, err)
+		}
+	}
+
+	var dlTeidKeys []string
+	g.dlTeidToUe.Range(func(key, value any) bool {
+		dlTeidKeys = append(dlTeidKeys, key.(string))
+		return true
+	})
+	if want := []string{hex.EncodeToString(dlTeid)}; !slices.Equal(dlTeidKeys, want) {
+		t.Fatalf("unexpected dlTeidToUe keys: got %q, want %q", dlTeidKeys, want)
+	}
+
+	if _, exists := g.imsiTodlTeidAndUeType.Load(imsiAndServerIndex{imsi: imsi, serverIndex: 0}); !exists {
+		t.Fatalf("PDU session 0 is not waiting for its initial packet on server 0")
+	}
+	if _, exists := g.imsiTodlTeidAndUeType.Load(imsiAndServerIndex{imsi: imsi, serverIndex: 1}); exists {
+		t.Fatalf("PDU session 1 is waiting for an initial packet on this RAN's server 1")
 	}
 }

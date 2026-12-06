@@ -256,6 +256,13 @@ func (r *RanUe) IsNrdcActivated() bool {
 	return r.nrdcIndicator
 }
 
+// IsPduSessionOnSecondaryRan returns whether the PDU session runs on the
+// secondary RAN: in dual RAN mode (NR-DC activated), PDU session 1 does, and
+// this RAN only relays its control plane.
+func (r *RanUe) IsPduSessionOnSecondaryRan(pduSessionId int64) bool {
+	return pduSessionId == constant.PDU_SESSION_ID_1 && r.IsNrdcActivated()
+}
+
 func (r *RanUe) ActivateNrdc() {
 	r.nrdcIndicatorMtx.Lock()
 	defer r.nrdcIndicatorMtx.Unlock()

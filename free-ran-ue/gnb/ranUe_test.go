@@ -147,3 +147,52 @@ func TestRanUeReleaseReleasesEveryDlTeid(t *testing.T) {
 		}
 	}
 }
+
+var testIsPduSessionOnSecondaryRanCases = []struct {
+	name         string
+	dualRan      bool
+	pduSessionId int64
+	expected     bool
+}{
+	{name: "single-ran-pdu-session-0", dualRan: false, pduSessionId: constant.PDU_SESSION_ID_0, expected: false},
+	{name: "single-ran-pdu-session-1", dualRan: false, pduSessionId: constant.PDU_SESSION_ID_1, expected: false},
+	{name: "dual-ran-pdu-session-0", dualRan: true, pduSessionId: constant.PDU_SESSION_ID_0, expected: false},
+	{name: "dual-ran-pdu-session-1", dualRan: true, pduSessionId: constant.PDU_SESSION_ID_1, expected: true},
+}
+
+func TestIsPduSessionOnSecondaryRan(t *testing.T) {
+	for _, tc := range testIsPduSessionOnSecondaryRanCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ranUe := NewRanUe(nil, NewRanUeNgapIdGenerator())
+			if tc.dualRan {
+				ranUe.ActivateNrdc()
+			}
+
+			if got := ranUe.IsPduSessionOnSecondaryRan(tc.pduSessionId); got != tc.expected {
+				t.Fatalf("unexpected result: got %t, want %t", got, tc.expected)
+			}
+		})
+	}
+}
+
+// In dual RAN mode PDU session 1 is recorded with no DL TEID, since its DL
+// tunnel is on the secondary RAN; Release must still free PDU session 0's.
+func TestRanUeReleaseWithPduSessionOnSecondaryRan(t *testing.T) {
+	teidGenerator := NewTeidGenerator()
+	ranUe := NewRanUe(nil, NewRanUeNgapIdGenerator())
+	ranUe.ActivateNrdc()
+	dlTeid := teidGenerator.AllocateTeid()
+	ranUe.AddPduSession(constant.PDU_SESSION_ID_0, dlTeid)
+	ranUe.AddPduSession(constant.PDU_SESSION_ID_1, nil)
+
+	want := []int64{constant.PDU_SESSION_ID_0, constant.PDU_SESSION_ID_1}
+	if got := ranUe.GetPduSessionIds(); !slices.Equal(got, want) {
+		t.Fatalf("unexpected PDU session ids: got %v, want %v", got, want)
+	}
+
+	ranUe.Release(NewRanUeNgapIdGenerator(), teidGenerator)
+
+	if got := teidGenerator.AllocateTeid(); !bytes.Equal(got, dlTeid) {
+		t.Fatalf("DL TEID %x was not released: allocated %x instead", dlTeid, got)
+	}
+}

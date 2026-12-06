@@ -145,6 +145,24 @@ func (d *ngapDispatcher) initialContextSetupProcessor(g *Gnb, msg *message.Initi
 	g.NgapLog.Debugln("Send initial context setup NASPDU to UE %s", ranUe.GetMobileIdentityIMSI())
 }
 
+// getUlTeidFromPduSessionResourceSetupRequestTransfer returns the UL TEID of
+// the PDU session's own UL tunnel (UL NG-U UP TNL Information), or nil if the
+// transfer carries none.
+func getUlTeidFromPduSessionResourceSetupRequestTransfer(transfer *ie.PDUSessionResourceSetupRequestTransfer) []byte {
+	if transfer.ProtocolIEs == nil {
+		return nil
+	}
+	for _, item := range transfer.ProtocolIEs.List {
+		if item.ULNGUUPTNLInformation == nil {
+			continue
+		}
+		if gtpTunnel, ok := item.ULNGUUPTNLInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
+			return gtpTunnel.GTPTEID.Value
+		}
+	}
+	return nil
+}
+
 func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.PDUSessionResourceSetupRequest, ngapRaw []byte) {
 	if msg.AMFUENGAPID == nil || msg.RANUENGAPID == nil || msg.PDUSessionResourceSetupListSUReq == nil {
 		g.NgapLog.Errorf("Error pdu session resource setup: missing mandatory IE")
@@ -198,23 +216,23 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		return
 	}
 
-	dlTeid := ranUe.GetDlTeid(pduSessionId)
-	if dlTeid == nil {
+	// in dual RAN mode PDU session 1 runs on the secondary RAN, which sets up
+	// its DL tunnel over Xn; this RAN only records the PDU session, with no DL
+	// TEID of its own
+	onSecondaryRan := ranUe.IsPduSessionOnSecondaryRan(pduSessionId)
+
+	var dlTeid []byte
+	if onSecondaryRan {
+		ranUe.AddPduSession(pduSessionId, nil)
+	} else if dlTeid = ranUe.GetDlTeid(pduSessionId); dlTeid == nil {
 		dlTeid = g.teidGenerator.AllocateTeid()
 		ranUe.AddPduSession(pduSessionId, dlTeid)
 	}
 
-	if pduSessionResourceSetupRequestTransfer.ProtocolIEs != nil {
-		for _, item := range pduSessionResourceSetupRequestTransfer.ProtocolIEs.List {
-			if item.ULNGUUPTNLInformation == nil {
-				continue
-			}
-			if gtpTunnel, ok := item.ULNGUUPTNLInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil {
-				if err := ranUe.SetUlTeid(pduSessionId, gtpTunnel.GTPTEID.Value); err != nil {
-					g.NgapLog.Errorf("Error set UL TEID: %v", err)
-					return
-				}
-			}
+	if ulTeid := getUlTeidFromPduSessionResourceSetupRequestTransfer(&pduSessionResourceSetupRequestTransfer); ulTeid != nil {
+		if err := ranUe.SetUlTeid(pduSessionId, ulTeid); err != nil {
+			g.NgapLog.Errorf("Error set UL TEID: %v", err)
+			return
 		}
 	}
 
@@ -222,9 +240,12 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		qosFlowPerTNLInformationItem ie.QosFlowPerTNLInformationItem
 		err                          error
 	)
-	if ranUe.IsNrdcActivated() {
+	if onSecondaryRan {
+		// without the secondary RAN's DL tunnel the UE, which sends this PDU
+		// session's data plane to the secondary RAN, would not be reachable
 		if qosFlowPerTNLInformationItem, err = g.xnPduSessionResourceSetupRequestTransfer(ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
-			g.XnLog.Warnf("Error xn pdu session resource setup request transfer: %v", err)
+			g.XnLog.Errorf("Error xn pdu session resource setup request transfer for PDU session %d: %v", pduSessionId, err)
+			return
 		}
 	}
 
@@ -236,7 +257,14 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 	g.NgapLog.Tracef("Sent %d bytes of pdu session resource setup NASPDU to UE", n)
 	g.NgapLog.Debugln("Send pdu session resource setup NASPDU to UE")
 
-	ngapPduSessionResourceSetupResponseTransfer, err := getPduSessionResourceSetupResponseTransfer(dlTeid, g.ranN3Ip, 1, g.staticNrdc, qosFlowPerTNLInformationItem)
+	// a PDU session on this RAN has only this RAN's DL tunnel, with no
+	// additional one on the secondary RAN, in both modes
+	var ngapPduSessionResourceSetupResponseTransfer []byte
+	if onSecondaryRan {
+		ngapPduSessionResourceSetupResponseTransfer, err = getPduSessionResourceSetupResponseTransferOnSecondaryRan(qosFlowPerTNLInformationItem)
+	} else {
+		ngapPduSessionResourceSetupResponseTransfer, err = getPduSessionResourceSetupResponseTransfer(dlTeid, g.ranN3Ip, 1, false, ie.QosFlowPerTNLInformationItem{})
+	}
 	if err != nil {
 		g.NgapLog.Errorf("Error get pdu session resource setup response transfer: %v", err)
 		return
