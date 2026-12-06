@@ -104,7 +104,7 @@ func ueFunc(cmd *cobra.Command, args []string) {
 			defer func() { semaphore.Release() }()
 
 			ueConfigCopy := ueConfig
-			updateUeConfig(&ueConfigCopy, baseMsinInt, baseUeTunnelDevice, index, len(ueConfig.Ue.Msin))
+			updateUeConfig(&ueConfigCopy, baseMsinInt, baseUeTunnelDevice, index, num, len(ueConfig.Ue.Msin))
 
 			logger := logger.NewUeLogger(loggergoUtil.LogLevelString(ueConfigCopy.Logger.Level), "", true)
 			ue := ue.NewUe(&ueConfigCopy, &logger)
@@ -135,7 +135,12 @@ func ueFunc(cmd *cobra.Command, args []string) {
 	<-sigCh
 }
 
-func updateUeConfig(ueConfig *model.UeConfig, baseMsinInt int, baseUeTunnelDevice string, num, msinLength int) {
-	ueConfig.Ue.Msin = fmt.Sprintf("%0*d", msinLength, baseMsinInt+num)
-	ueConfig.Ue.UeTunnelDevice = fmt.Sprintf("%s%d", baseUeTunnelDevice, num)
+// updateUeConfig gives the index-th of num UEs its own MSIN and tunnel device
+// name prefix. The UE appends its PDU session index to the prefix, so a single
+// UE gets ueTun0 and ueTun1, while UE 1 of several gets ueTun10 and ueTun11.
+func updateUeConfig(ueConfig *model.UeConfig, baseMsinInt int, baseUeTunnelDevice string, index, num, msinLength int) {
+	ueConfig.Ue.Msin = fmt.Sprintf("%0*d", msinLength, baseMsinInt+index)
+	if num > 1 {
+		ueConfig.Ue.UeTunnelDevice = fmt.Sprintf("%s%d", baseUeTunnelDevice, index)
+	}
 }
