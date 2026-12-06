@@ -275,18 +275,18 @@ var testBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases = []stru
 }{
 	{
 		name:    "testBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases",
-		dlTeid:  []byte("\x00\x00\x00\x01"),
-		ranN3Ip: "127.0.0.1",
+		dlTeid:  nil,
+		ranN3Ip: "10.0.1.2",
 		qosId:   1,
 		QosFlowPerTNLInformationItem: ie.QosFlowPerTNLInformationItem{
 			QosFlowPerTNLInformation: &ie.QosFlowPerTNLInformation{
 				UPTransportLayerInformation: &ie.UPTransportLayerInformation{
 					Choice: &ie.GTPTunnel{
 						GTPTEID: &ie.GTPTEID{
-							Value: aper.OctetString("\x00\x00\x00\x01"),
+							Value: aper.OctetString("\x00\x00\x00\x02"),
 						},
 						TransportLayerAddress: &ie.TransportLayerAddress{
-							Value: ngapConvertIPAddressToNgap("127.0.0.1"),
+							Value: ngapConvertIPAddressToNgap("10.0.1.4"),
 						},
 					},
 				},
@@ -304,23 +304,34 @@ var testBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases = []stru
 	},
 }
 
+// In dual RAN mode the PDU session runs on the secondary RAN, so the transfer's
+// DL tunnel must be the one the secondary RAN set up over Xn, not one on this
+// RAN, and there is no additional DL tunnel.
 func TestBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases(t *testing.T) {
 	for _, testCase := range testBuildPduSessionResourceSetupResponseTransferMessageWithNRDCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			transferMessage := buildPduSessionResourceSetupResponseTransfer(testCase.dlTeid, testCase.ranN3Ip, testCase.qosId, true, testCase.QosFlowPerTNLInformationItem)
-			encodeTransferMessage, err := ie.MarshalBinary(&transferMessage)
+			encodeTransferMessage, err := getPduSessionResourceSetupResponseTransfer(testCase.dlTeid, testCase.ranN3Ip, testCase.qosId, true, testCase.QosFlowPerTNLInformationItem)
 			if err != nil {
-				t.Fatalf("Failed to marshal pdu session resource setup response transfer message: %v", err)
+				t.Fatalf("Failed to get pdu session resource setup response transfer message: %v", err)
 			}
 
 			decodeTransferMessage := &ie.PDUSessionResourceSetupResponseTransfer{}
 			if err := ie.UnmarshalBinary(encodeTransferMessage, decodeTransferMessage); err != nil {
 				t.Fatalf("Failed to unmarshal pdu session resource setup response transfer message: %v", err)
 			}
-			if !reflect.DeepEqual(&transferMessage, decodeTransferMessage) {
-				t.Fatalf("PDU session resource setup response transfer message mismatch")
+			if !reflect.DeepEqual(decodeTransferMessage.DLQosFlowPerTNLInformation, testCase.QosFlowPerTNLInformation) {
+				t.Fatalf("DL tunnel is not the secondary RAN's: got %+v", decodeTransferMessage.DLQosFlowPerTNLInformation)
+			}
+			if decodeTransferMessage.AdditionalDLQosFlowPerTNLInformation != nil {
+				t.Fatalf("unexpected additional DL tunnel: %+v", decodeTransferMessage.AdditionalDLQosFlowPerTNLInformation)
 			}
 		})
+	}
+}
+
+func TestGetPduSessionResourceSetupResponseTransferWithNRDCWithoutSecondaryRanTunnel(t *testing.T) {
+	if _, err := getPduSessionResourceSetupResponseTransfer(nil, "10.0.1.2", 1, true, ie.QosFlowPerTNLInformationItem{}); err == nil {
+		t.Fatalf("expected an error without the secondary RAN's DL tunnel")
 	}
 }
 

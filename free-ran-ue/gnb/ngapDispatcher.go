@@ -216,8 +216,15 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		return
 	}
 
-	dlTeid := ranUe.GetDlTeid(pduSessionId)
-	if dlTeid == nil {
+	// in dual RAN mode PDU session 1 runs on the secondary RAN, which sets up
+	// its DL tunnel over Xn; this RAN only records the PDU session, with no DL
+	// TEID of its own
+	onSecondaryRan := ranUe.IsPduSessionOnSecondaryRan(pduSessionId)
+
+	var dlTeid []byte
+	if onSecondaryRan {
+		ranUe.AddPduSession(pduSessionId, nil)
+	} else if dlTeid = ranUe.GetDlTeid(pduSessionId); dlTeid == nil {
 		dlTeid = g.teidGenerator.AllocateTeid()
 		ranUe.AddPduSession(pduSessionId, dlTeid)
 	}
@@ -233,9 +240,12 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 		qosFlowPerTNLInformationItem ie.QosFlowPerTNLInformationItem
 		err                          error
 	)
-	if ranUe.IsNrdcActivated() {
+	if onSecondaryRan {
+		// without the secondary RAN's DL tunnel the UE, which sends this PDU
+		// session's data plane to the secondary RAN, would not be reachable
 		if qosFlowPerTNLInformationItem, err = g.xnPduSessionResourceSetupRequestTransfer(ranUe.GetMobileIdentityIMSI(), ngapRaw); err != nil {
-			g.XnLog.Warnf("Error xn pdu session resource setup request transfer: %v", err)
+			g.XnLog.Errorf("Error xn pdu session resource setup request transfer for PDU session %d: %v", pduSessionId, err)
+			return
 		}
 	}
 
@@ -247,7 +257,7 @@ func (d *ngapDispatcher) pduSessionResourceSetupProcessor(g *Gnb, msg *message.P
 	g.NgapLog.Tracef("Sent %d bytes of pdu session resource setup NASPDU to UE", n)
 	g.NgapLog.Debugln("Send pdu session resource setup NASPDU to UE")
 
-	ngapPduSessionResourceSetupResponseTransfer, err := getPduSessionResourceSetupResponseTransfer(dlTeid, g.ranN3Ip, 1, g.staticNrdc, qosFlowPerTNLInformationItem)
+	ngapPduSessionResourceSetupResponseTransfer, err := getPduSessionResourceSetupResponseTransfer(dlTeid, g.ranN3Ip, 1, onSecondaryRan, qosFlowPerTNLInformationItem)
 	if err != nil {
 		g.NgapLog.Errorf("Error get pdu session resource setup response transfer: %v", err)
 		return

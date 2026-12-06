@@ -174,8 +174,19 @@ func getNgapInitialContextSetupResponse(amfUeNgapId, ranUeNgapId int64) ([]byte,
 	return buildNgapInitialContextSetupResponse(amfUeNgapId, ranUeNgapId).MarshalBinary()
 }
 
+// buildPduSessionResourceSetupResponseTransfer builds the transfer that tells
+// the core where the PDU session's DL tunnel is: dlTeid at ranN3Ip on this
+// RAN, or, with nrdcIndicator (dual RAN mode, the PDU session runs on the
+// secondary RAN), the tunnel in qosFlowPerTNLInformationItem that the
+// secondary RAN set up over Xn.
 func buildPduSessionResourceSetupResponseTransfer(dlTeid []byte, ranN3Ip string, qosId int64, nrdcIndicator bool, qosFlowPerTNLInformationItem ie.QosFlowPerTNLInformationItem) ie.PDUSessionResourceSetupResponseTransfer {
-	transferMessage := ie.PDUSessionResourceSetupResponseTransfer{
+	if nrdcIndicator {
+		return ie.PDUSessionResourceSetupResponseTransfer{
+			DLQosFlowPerTNLInformation: qosFlowPerTNLInformationItem.QosFlowPerTNLInformation,
+		}
+	}
+
+	return ie.PDUSessionResourceSetupResponseTransfer{
 		DLQosFlowPerTNLInformation: &ie.QosFlowPerTNLInformation{
 			UPTransportLayerInformation: &ie.UPTransportLayerInformation{
 				Choice: &ie.GTPTunnel{
@@ -198,19 +209,13 @@ func buildPduSessionResourceSetupResponseTransfer(dlTeid []byte, ranN3Ip string,
 			},
 		},
 	}
-
-	if nrdcIndicator {
-		if gtpTunnel, ok := qosFlowPerTNLInformationItem.QosFlowPerTNLInformation.UPTransportLayerInformation.Choice.(*ie.GTPTunnel); ok && gtpTunnel.GTPTEID != nil && gtpTunnel.GTPTEID.Value != nil {
-			transferMessage.AdditionalDLQosFlowPerTNLInformation = &ie.QosFlowPerTNLInformationList{
-				List: []ie.QosFlowPerTNLInformationItem{qosFlowPerTNLInformationItem},
-			}
-		}
-	}
-
-	return transferMessage
 }
 
 func getPduSessionResourceSetupResponseTransfer(dlTeid []byte, ranN3Ip string, qosId int64, nrdcIndicator bool, qosFlowPerTNLInformationItem ie.QosFlowPerTNLInformationItem) ([]byte, error) {
+	if nrdcIndicator && qosFlowPerTNLInformationItem.QosFlowPerTNLInformation == nil {
+		return nil, fmt.Errorf("error build pdu session resource setup response transfer message: no DL tunnel from the secondary RAN")
+	}
+
 	transferMessage := buildPduSessionResourceSetupResponseTransfer(dlTeid, ranN3Ip, qosId, nrdcIndicator, qosFlowPerTNLInformationItem)
 	encodedTransferMessage, err := ie.MarshalBinary(&transferMessage)
 	if err != nil {

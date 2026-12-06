@@ -548,8 +548,14 @@ func (g *Gnb) setupN1(ranUe *RanUe) error {
 
 // addRanUePduSessionToDataPlane makes a RAN UE's PDU session reachable on the
 // data plane: its DL TEID leads to the session, and the initial packet the UE
-// sends for it on the session's RAN data plane server is matched to it.
+// sends for it on the session's RAN data plane server is matched to it. A PDU
+// session on the secondary RAN has its data plane there, so nothing is added.
 func (g *Gnb) addRanUePduSessionToDataPlane(ranUe *RanUe, pduSessionId int64) error {
+	if ranUe.IsPduSessionOnSecondaryRan(pduSessionId) {
+		g.GtpLog.Debugf("RAN UE %s PDU session %d is on the secondary RAN, not added to this RAN's data plane", ranUe.GetMobileIdentityIMSI(), pduSessionId)
+		return nil
+	}
+
 	serverIndex, ok := pduSessionIndex(pduSessionId)
 	if !ok {
 		return fmt.Errorf("PDU session %d has no RAN data plane server", pduSessionId)
